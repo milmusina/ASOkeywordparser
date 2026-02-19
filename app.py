@@ -1,4 +1,5 @@
 import csv
+import html as html_lib
 import io
 import re
 from collections import Counter
@@ -43,6 +44,9 @@ STOP_WORDS = {
     "you",
     "my",
     "our",
+    "all",
+    "any",
+    "share",
 }
 
 STOP_WORDS_EXTRA = {
@@ -159,7 +163,195 @@ STOP_WORDS_EXTRA = {
     "уже",
     "ещё",
     "еще",
+    # English prepositions/conjunctions/question words/particles
+    "about",
+    "above",
+    "across",
+    "after",
+    "against",
+    "along",
+    "among",
+    "around",
+    "as",
+    "before",
+    "behind",
+    "below",
+    "beneath",
+    "beside",
+    "between",
+    "beyond",
+    "but",
+    "because",
+    "while",
+    "though",
+    "although",
+    "until",
+    "through",
+    "throughout",
+    "under",
+    "over",
+    "upon",
+    "within",
+    "without",
+    "into",
+    "onto",
+    "off",
+    "out",
+    "than",
+    "then",
+    "when",
+    "where",
+    "which",
+    "what",
+    "who",
+    "whom",
+    "whose",
+    "why",
+    "how",
+    "ever",
+    "each",
+    "either",
+    "neither",
+    "both",
+    "such",
+    # Russian prepositions/conjunctions/question words/particles
+    "без",
+    "при",
+    "про",
+    "под",
+    "над",
+    "между",
+    "через",
+    "чтобы",
+    "чтоб",
+    "потому",
+    "поэтому",
+    "который",
+    "которая",
+    "которые",
+    "какой",
+    "какая",
+    "какие",
+    "зачем",
+    "почему",
+    "куда",
+    "откуда",
+    "разве",
+    "ведь",
+    "пусть",
+    "либо",
+    "ибо",
+    "their",
+    "there",
+    "here",
+    "its",
+    "our",
+    "ours",
+    "your",
+    "yours",
+    "his",
+    "her",
+    "hers",
+    "their",
+    "theirs",
+    "ourselves",
+    "yourself",
+    "yourselves",
+    "himself",
+    "herself",
+    "themselves",
+    "каких",
+    "каком",
+    "какую",
+    "какому",
+    "котором",
+    "которую",
+    "которых",
+    "которого",
+    "которому",
+    "этого",
+    "этому",
+    "этим",
+    "этом",
+    "этой",
 }
+
+# Heuristic adjective filtering to reduce non-keyword noise.
+ADJECTIVE_SUFFIXES_EN = ("ive", "ous", "ful", "less", "able", "ible", "al", "ic")
+ADJECTIVE_SUFFIXES_RU = (
+    "ый",
+    "ий",
+    "ой",
+    "ая",
+    "яя",
+    "ое",
+    "ее",
+    "ые",
+    "ие",
+    "ого",
+    "его",
+    "ому",
+    "ему",
+    "ым",
+    "им",
+    "ую",
+    "юю",
+)
+
+NOISE_KEYWORDS = {
+    "http",
+    "https",
+    "www",
+    "com",
+    "org",
+    "net",
+    "io",
+    "co",
+    "ru",
+    "appstore",
+    "playstore",
+    "googleplay",
+    "utm",
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "cookie",
+    "cookies",
+    "policy",
+    "privacy",
+    "terms",
+    "conditions",
+    "android",
+    "ios",
+    "iphone",
+    "ipad",
+    "version",
+    "update",
+    "updates",
+    "download",
+    "install",
+    "installed",
+    "tap",
+    "click",
+    "website",
+    "site",
+    "email",
+    "support",
+    "official",
+    "all",
+    "any",
+    "share",
+    "shares",
+    "shared",
+    "every",
+    "everything",
+    "something",
+    "anything",
+    "everyone",
+    "anyone",
+}
+
+NON_LATIN_LANG_BASES = {"ru", "uk", "ar", "he", "ja", "ko", "zh", "th", "el", "hi"}
 
 HISTORY_PATH = Path("aso_history.csv")
 
@@ -168,30 +360,88 @@ REQUEST_HEADERS = {
     "Accept": "application/json",
 }
 
-COUNTRIES = {
-    "Russia (ru)": "ru",
-    "United States (us)": "us",
-    "United Kingdom (gb)": "gb",
-    "Germany (de)": "de",
-    "France (fr)": "fr",
-    "Japan (jp)": "jp",
-    "South Korea (kr)": "kr",
-    "Brazil (br)": "br",
-    "India (in)": "in",
-    "Canada (ca)": "ca",
+APP_STORE_LOCALES = {
+    "En (USA)": {"country": "us", "lang": "en"},
+    "En (Australia)": {"country": "au", "lang": "en"},
+    "En (UK)": {"country": "gb", "lang": "en"},
+    "En (Canada)": {"country": "ca", "lang": "en"},
+    "Ar": {"country": "sa", "lang": "ar"},
+    "Hungarian": {"country": "hu", "lang": "hu"},
+    "Vietnam": {"country": "vn", "lang": "vi"},
+    "Greek": {"country": "gr", "lang": "el"},
+    "Danish": {"country": "dk", "lang": "da"},
+    "Hebrew": {"country": "il", "lang": "he"},
+    "Indonesian": {"country": "id", "lang": "id"},
+    "Spanish (Spain)": {"country": "es", "lang": "es"},
+    "Spanish (Mexico)": {"country": "mx", "lang": "es-MX"},
+    "Italian": {"country": "it", "lang": "it"},
+    "Catalan": {"country": "es", "lang": "ca"},
+    "Chinese (Trad)": {"country": "tw", "lang": "zh-TW"},
+    "Chinese (Simpl)": {"country": "cn", "lang": "zh-CN"},
+    "Korean": {"country": "kr", "lang": "ko"},
+    "Malay": {"country": "my", "lang": "ms"},
+    "German": {"country": "de", "lang": "de"},
+    "Dutch": {"country": "nl", "lang": "nl"},
+    "Norwegian": {"country": "no", "lang": "no"},
+    "Polish": {"country": "pl", "lang": "pl"},
+    "Portugues (Brasil)": {"country": "br", "lang": "pt-BR"},
+    "Portuguese (Portugal)": {"country": "pt", "lang": "pt-PT"},
+    "Romanian": {"country": "ro", "lang": "ro"},
+    "Russian": {"country": "ru", "lang": "ru"},
+    "Slovak": {"country": "sk", "lang": "sk"},
+    "Thai": {"country": "th", "lang": "th"},
+    "Turkish": {"country": "tr", "lang": "tr"},
+    "Ukrainian": {"country": "ua", "lang": "uk"},
+    "Finnish": {"country": "fi", "lang": "fi"},
+    "French": {"country": "fr", "lang": "fr"},
+    "French (Canada)": {"country": "ca", "lang": "fr-CA"},
+    "Hindi": {"country": "in", "lang": "hi"},
+    "Croatian": {"country": "hr", "lang": "hr"},
+    "Czech": {"country": "cz", "lang": "cs"},
+    "Swedish": {"country": "se", "lang": "sv"},
+    "Japanese": {"country": "jp", "lang": "ja"},
 }
 
-COUNTRY_TO_LANG = {
-    "ru": "ru",
-    "us": "en",
-    "gb": "en",
-    "de": "de",
-    "fr": "fr",
-    "jp": "ja",
-    "kr": "ko",
-    "br": "pt-BR",
-    "in": "en",
-    "ca": "en",
+GOOGLE_PLAY_LOCALES = {
+    "English (US)": {"country": "us", "lang": "en"},
+    "English (Australia)": {"country": "au", "lang": "en"},
+    "English (UK)": {"country": "gb", "lang": "en"},
+    "English (Canada)": {"country": "ca", "lang": "en"},
+    "Arabic": {"country": "sa", "lang": "ar"},
+    "Hungarian": {"country": "hu", "lang": "hu"},
+    "Vietnamese": {"country": "vn", "lang": "vi"},
+    "Greek": {"country": "gr", "lang": "el"},
+    "Danish": {"country": "dk", "lang": "da"},
+    "Hebrew": {"country": "il", "lang": "he"},
+    "Indonesian": {"country": "id", "lang": "id"},
+    "Spanish (Spain)": {"country": "es", "lang": "es"},
+    "Spanish (Mexico)": {"country": "mx", "lang": "es-419"},
+    "Italian": {"country": "it", "lang": "it"},
+    "Catalan": {"country": "es", "lang": "ca"},
+    "Chinese (Traditional)": {"country": "tw", "lang": "zh-TW"},
+    "Chinese (Simplified)": {"country": "cn", "lang": "zh-CN"},
+    "Korean": {"country": "kr", "lang": "ko"},
+    "Malay": {"country": "my", "lang": "ms"},
+    "German": {"country": "de", "lang": "de"},
+    "Dutch": {"country": "nl", "lang": "nl"},
+    "Norwegian": {"country": "no", "lang": "no"},
+    "Polish": {"country": "pl", "lang": "pl"},
+    "Portuguese (Brazil)": {"country": "br", "lang": "pt-BR"},
+    "Portuguese (Portugal)": {"country": "pt", "lang": "pt-PT"},
+    "Romanian": {"country": "ro", "lang": "ro"},
+    "Russian": {"country": "ru", "lang": "ru"},
+    "Slovak": {"country": "sk", "lang": "sk"},
+    "Thai": {"country": "th", "lang": "th"},
+    "Turkish": {"country": "tr", "lang": "tr"},
+    "Ukrainian": {"country": "ua", "lang": "uk"},
+    "Finnish": {"country": "fi", "lang": "fi"},
+    "French": {"country": "fr", "lang": "fr"},
+    "French (Canada)": {"country": "ca", "lang": "fr-CA"},
+    "Hindi": {"country": "in", "lang": "hi"},
+    "Croatian": {"country": "hr", "lang": "hr"},
+    "Czech": {"country": "cz", "lang": "cs"},
+    "Swedish": {"country": "se", "lang": "sv"},
+    "Japanese": {"country": "jp", "lang": "ja"},
 }
 
 APP_STORE_CATEGORIES = {
@@ -237,17 +487,49 @@ GOOGLE_PLAY_CATEGORIES = {
 
 
 def normalize_text(text: str) -> list[str]:
+    text = re.sub(r"https?://\S+|www\.\S+", " ", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\b[a-z0-9][a-z0-9\-]{0,62}\.(com|net|org|io|ru|co|app|dev|ai|info)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
     words = re.findall(r"[^\W\d_]+", text.lower(), flags=re.UNICODE)
     stop_words = STOP_WORDS | STOP_WORDS_EXTRA
+    def looks_like_adjective(word: str) -> bool:
+        return word.endswith(ADJECTIVE_SUFFIXES_EN) or word.endswith(
+            ADJECTIVE_SUFFIXES_RU
+        )
     words = [
         w
         for w in words
         if w
         and len(w) >= 3
         and w not in stop_words
+        and w not in NOISE_KEYWORDS
+        and not looks_like_adjective(w)
         and not w.isnumeric()
     ]
     return words
+
+
+def appstore_locale_looks_english(apps: list[dict], lang_code: str) -> bool:
+    base_lang = (lang_code or "").split("-", 1)[0].lower()
+    if base_lang not in NON_LATIN_LANG_BASES:
+        return False
+
+    sample_text = " ".join(
+        f"{app.get('title', '')} {app.get('subtitle', '')}".strip()
+        for app in apps[:50]
+    )
+    if not sample_text:
+        return False
+
+    ascii_tokens = re.findall(r"\b[a-z]{3,}\b", sample_text.lower())
+    non_ascii_chars = re.findall(r"[^\x00-\x7F]", sample_text)
+
+    # Heuristic: for non-Latin locales, mostly ASCII words indicates fallback to EN metadata.
+    return len(ascii_tokens) >= 20 and len(ascii_tokens) > (len(non_ascii_chars) * 2)
 
 
 def normalize_ios_category(category: str) -> str:
@@ -260,6 +542,48 @@ def normalize_gp_category(category: str) -> str:
     if not category.strip():
         return "ALL"
     return category.strip().upper().replace(" ", "_")
+
+
+def normalize_gp_lang(lang_code: str) -> str:
+    lang = (lang_code or "en").replace("-", "_")
+    allowed_regional = {"zh_CN", "zh_TW", "pt_BR", "pt_PT", "es_419", "fr_CA"}
+    if lang in allowed_regional:
+        return lang
+    return lang.split("_", 1)[0]
+
+
+def get_appstore_web_localized_fields(app_id: str, country_code: str) -> tuple[str, str]:
+    url = f"https://apps.apple.com/{country_code}/app/id{app_id}"
+    try:
+        response = requests.get(url, timeout=12, headers=REQUEST_HEADERS)
+        response.raise_for_status()
+        html = response.text
+    except requests.RequestException:
+        return "", ""
+
+    h1_match = re.search(
+        r'<h1[^>]*product-header__title[^>]*>(.*?)</h1>',
+        html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not h1_match:
+        return "", ""
+
+    h1 = h1_match.group(1)
+    subtitle_match = re.search(
+        r"<span[^>]*>(.*?)</span>", h1, flags=re.IGNORECASE | re.DOTALL
+    )
+    subtitle = ""
+    if subtitle_match:
+        subtitle = re.sub(r"<[^>]+>", " ", subtitle_match.group(1))
+        subtitle = html_lib.unescape(re.sub(r"\s+", " ", subtitle)).strip()
+
+    title_no_span = re.sub(
+        r"<span[^>]*>.*?</span>", " ", h1, flags=re.IGNORECASE | re.DOTALL
+    )
+    title = re.sub(r"<[^>]+>", " ", title_no_span)
+    title = html_lib.unescape(re.sub(r"\s+", " ", title)).strip()
+    return title, subtitle
 
 
 def fetch_ios_top_free(category: str, top_n: int, country: str):
@@ -313,7 +637,7 @@ def fetch_ios_top_free(category: str, top_n: int, country: str):
         if "name" in item:
             title = item.get("name", "").strip()
             developer = item.get("artistName", "").strip()
-            subtitle = item.get("description", "")
+            subtitle = (item.get("subtitle") or "").strip()
         else:
             title = (
                 item.get("trackName")
@@ -323,11 +647,7 @@ def fetch_ios_top_free(category: str, top_n: int, country: str):
                 item.get("sellerName")
                 or (item.get("im:artist") or {}).get("label", "")
             ).strip()
-            subtitle = (
-                item.get("description")
-                or (item.get("summary") or {}).get("label", "")
-                or ""
-            )
+            subtitle = (item.get("subtitle") or "").strip()
         apps.append({"title": title, "developer": developer, "subtitle": subtitle})
     return apps
 
@@ -340,6 +660,7 @@ def fetch_gp_top_free(
     include_description: bool,
 ):
     cat = normalize_gp_category(category)
+    gp_lang = normalize_gp_lang(lang_code)
     try:
         if _GP_MODE == "leaderboard":
             results = leaderboard(cat.upper(), country=country, n_items=top_n)
@@ -351,33 +672,69 @@ def fetch_gp_top_free(
                 num=top_n,
             )
         else:
-            query = cat if cat and cat != "ALL" else "top free"
-            results = gp_search(query, n_hits=top_n, lang=lang_code, country=country)
+            category_query_map = {
+                "ALL": "top free apps",
+                "ART_AND_DESIGN": "art design",
+                "BUSINESS": "business app",
+                "EDUCATION": "education app",
+                "ENTERTAINMENT": "entertainment app",
+                "FINANCE": "finance app",
+                "GAME": "game",
+                "HEALTH_AND_FITNESS": "health fitness",
+                "LIFESTYLE": "lifestyle app",
+                "MUSIC_AND_AUDIO": "music audio",
+                "PHOTOGRAPHY": "photo editor",
+                "PRODUCTIVITY": "productivity app",
+                "SHOPPING": "shopping app",
+                "SOCIAL": "social app",
+                "SPORTS": "sports app",
+                "TOOLS": "tools app",
+                "TRAVEL_AND_LOCAL": "travel app",
+                "VIDEO_PLAYERS": "video player",
+            }
+            query = category_query_map.get(cat, cat.replace("_", " ").lower())
+            results = gp_search(
+                query,
+                n_hits=max(top_n * 2, 40),
+                lang=gp_lang,
+                country=country,
+            )
     except Exception as exc:
         raise RuntimeError(f"Failed to fetch Google Play data: {exc}") from exc
 
     apps = []
+    seen = set()
     for item in results:
         title = (item.get("title") or "").strip()
         developer = (item.get("developer") or "").strip()
         subtitle = item.get("summary") or ""
-        description = item.get("description") or item.get("descriptionHTML") or ""
-        if include_description and not description:
+        description = ""
+        app_id = item.get("appId")
+        if app_id in seen:
+            continue
+        if app_id:
+            seen.add(app_id)
+        # If include_description is off, use only title + short summary.
+        # If include_description is on, enrich with full description via app details.
+        if app_id and include_description:
             app_id = item.get("appId")
-            if app_id:
-                try:
-                    details = gp_app(app_id, lang=lang_code, country=country)
-                    description = (
-                        details.get("description")
-                        or details.get("descriptionHTML")
-                        or details.get("summary")
-                        or ""
-                    )
-                except Exception:
-                    description = ""
+            try:
+                details = gp_app(app_id, lang=gp_lang, country=country)
+                title = (details.get("title") or title).strip()
+                developer = (details.get("developer") or developer).strip()
+                subtitle = details.get("summary") or subtitle
+                description = (
+                    details.get("description")
+                    or details.get("descriptionHTML")
+                    or ""
+                )
+            except Exception:
+                pass
         apps.append({"title": title, "developer": developer, "subtitle": subtitle})
         if description:
             apps[-1]["description"] = description
+        if len(apps) >= top_n:
+            break
     return apps
 
 
@@ -552,10 +909,17 @@ def get_competitor_data(app_id: str, country_code: str):
         return None
 
 
-def fetch_competitors(platform: str, ids: list[str], country_code: str, lang_code: str):
+def fetch_competitors(
+    platform: str,
+    ids: list[str],
+    country_code: str,
+    lang_code: str,
+    include_description: bool,
+):
     rows = []
     errors = []
     ids, skipped = sanitize_competitor_ids(ids, platform)
+    gp_lang = normalize_gp_lang(lang_code)
     if skipped:
         errors.append(f"Skipped {skipped} invalid ID rows.")
 
@@ -568,12 +932,15 @@ def fetch_competitors(platform: str, ids: list[str], country_code: str, lang_cod
                 )
                 continue
             try:
+                localized_title, localized_subtitle = get_appstore_web_localized_fields(
+                    app_id, country_code
+                )
                 rows.append(
                     {
                         "Icon": item.get("artworkUrl100", ""),
-                        "title": item.get("trackName", ""),
+                        "title": localized_title or item.get("trackName", ""),
                         "developer": item.get("sellerName", ""),
-                        "subtitle": item.get("description", ""),
+                        "subtitle": localized_subtitle,
                         "version": item.get("version", ""),
                         "rating": item.get("averageUserRating", ""),
                         "last_updated": item.get("currentVersionReleaseDate", ""),
@@ -585,14 +952,15 @@ def fetch_competitors(platform: str, ids: list[str], country_code: str, lang_cod
     else:
         for package_id in ids:
             try:
-                item = gp_app(package_id, lang=lang_code, country=country_code)
+                item = gp_app(package_id, lang=gp_lang, country=country_code)
+                description = item.get("description", "") if include_description else ""
                 rows.append(
                     {
                         "Icon": item.get("icon", ""),
                         "title": item.get("title", ""),
                         "developer": item.get("developer", ""),
                         "subtitle": item.get("summary", ""),
-                        "description": item.get("description", ""),
+                        "description": description,
                         "version": item.get("version", ""),
                         "rating": item.get("score", ""),
                         "last_updated": item.get("updated", ""),
@@ -830,13 +1198,26 @@ def main():
     with st.sidebar:
         st.header("Filters")
         platform = st.selectbox("Platform", ["App Store", "Google Play"], index=0)
-        country_label = st.selectbox(
-            "Country",
-            list(COUNTRIES.keys()),
-            index=list(COUNTRIES.keys()).index("Russia (ru)"),
+        if platform == "App Store":
+            locale_options = APP_STORE_LOCALES
+            default_locale = "Russian"
+        else:
+            locale_options = GOOGLE_PLAY_LOCALES
+            default_locale = "Russian"
+        locale_labels = list(locale_options.keys())
+        locale_label = st.selectbox(
+            "Locale",
+            locale_labels,
+            index=locale_labels.index(default_locale)
+            if default_locale in locale_labels
+            else 0,
         )
-        country_code = COUNTRIES[country_label]
-        lang_code = COUNTRY_TO_LANG.get(country_code, "en")
+        country_code = locale_options[locale_label]["country"]
+        lang_code = locale_options[locale_label]["lang"]
+        if platform == "App Store":
+            st.caption(
+                "App Store chart feed is storefront-based. Locale maps to the closest storefront."
+            )
 
         mode = st.radio("Mode", ["Top Charts", "Competitors"], horizontal=True)
 
@@ -865,9 +1246,11 @@ def main():
             category = ""
 
         top_n = st.slider("Top N", min_value=10, max_value=50, value=20, step=1)
-        include_description = st.checkbox(
-            "Include Google Play descriptions (slower)", value=False
-        )
+        include_description = False
+        if platform == "Google Play":
+            include_description = st.checkbox(
+                "Include Google Play descriptions (slower)", value=True
+            )
 
         competitor_ids_text = ""
         competitor_csv = None
@@ -923,7 +1306,11 @@ def main():
                             st.warning("Please provide at least one competitor ID.")
                             return
                         rows, errors = fetch_competitors(
-                            platform, competitor_ids, country_code, lang_code
+                            platform,
+                            competitor_ids,
+                            country_code,
+                            lang_code,
+                            include_description,
                         )
                         if errors:
                             for error_msg in errors:
@@ -932,6 +1319,11 @@ def main():
                     else:
                         if platform == "App Store":
                             apps = fetch_ios_top_free(category, top_n, country_code)
+                            if appstore_locale_looks_english(apps, lang_code):
+                                st.warning(
+                                    "App Store returned mostly English metadata for this locale. "
+                                    "This storefront may not expose full localized chart text via public API."
+                                )
                         else:
                             if _GP_MODE == "search":
                                 st.warning(
@@ -987,7 +1379,14 @@ def main():
 
             st.subheader("Analyzed Apps")
             apps_df = pd.DataFrame(
-                [{"Title": app["title"], "Developer": app["developer"]} for app in apps]
+                [
+                    {
+                        "Title": app.get("title", ""),
+                        "Subtitle": app.get("subtitle", ""),
+                        "Developer": app.get("developer", ""),
+                    }
+                    for app in apps
+                ]
             )
             st.dataframe(apps_df, use_container_width=True, hide_index=True)
 
