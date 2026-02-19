@@ -45,6 +45,122 @@ STOP_WORDS = {
     "our",
 }
 
+STOP_WORDS_EXTRA = {
+    # English pronouns/particles/common filler
+    "i",
+    "me",
+    "we",
+    "us",
+    "he",
+    "she",
+    "it",
+    "they",
+    "them",
+    "this",
+    "that",
+    "these",
+    "those",
+    "is",
+    "are",
+    "was",
+    "were",
+    "be",
+    "been",
+    "being",
+    "do",
+    "does",
+    "did",
+    "have",
+    "has",
+    "had",
+    "will",
+    "would",
+    "should",
+    "could",
+    "can",
+    "may",
+    "might",
+    "must",
+    "if",
+    "or",
+    "not",
+    "no",
+    "yes",
+    "just",
+    "very",
+    "more",
+    "most",
+    "also",
+    "get",
+    "use",
+    "using",
+    # Russian pronouns/particles/common filler
+    "и",
+    "в",
+    "во",
+    "на",
+    "с",
+    "со",
+    "к",
+    "ко",
+    "от",
+    "до",
+    "по",
+    "за",
+    "для",
+    "из",
+    "у",
+    "о",
+    "об",
+    "а",
+    "но",
+    "или",
+    "ли",
+    "же",
+    "бы",
+    "не",
+    "ни",
+    "да",
+    "что",
+    "это",
+    "как",
+    "так",
+    "тут",
+    "там",
+    "где",
+    "когда",
+    "кто",
+    "чей",
+    "мой",
+    "твой",
+    "свой",
+    "его",
+    "ее",
+    "её",
+    "их",
+    "мы",
+    "вы",
+    "они",
+    "она",
+    "оно",
+    "он",
+    "мне",
+    "тебе",
+    "нам",
+    "вам",
+    "них",
+    "них",
+    "этот",
+    "эта",
+    "эти",
+    "тот",
+    "та",
+    "те",
+    "уже",
+    "ещё",
+    "еще",
+}
+
 HISTORY_PATH = Path("aso_history.csv")
 
 REQUEST_HEADERS = {
@@ -63,6 +179,19 @@ COUNTRIES = {
     "Brazil (br)": "br",
     "India (in)": "in",
     "Canada (ca)": "ca",
+}
+
+COUNTRY_TO_LANG = {
+    "ru": "ru",
+    "us": "en",
+    "gb": "en",
+    "de": "de",
+    "fr": "fr",
+    "jp": "ja",
+    "kr": "ko",
+    "br": "pt-BR",
+    "in": "en",
+    "ca": "en",
 }
 
 APP_STORE_CATEGORIES = {
@@ -108,9 +237,16 @@ GOOGLE_PLAY_CATEGORIES = {
 
 
 def normalize_text(text: str) -> list[str]:
-    text = text.lower()
-    text = re.sub(r"[^a-z0-9\s]", " ", text)
-    words = [w for w in text.split() if w and w not in STOP_WORDS]
+    words = re.findall(r"[^\W\d_]+", text.lower(), flags=re.UNICODE)
+    stop_words = STOP_WORDS | STOP_WORDS_EXTRA
+    words = [
+        w
+        for w in words
+        if w
+        and len(w) >= 3
+        and w not in stop_words
+        and not w.isnumeric()
+    ]
     return words
 
 
@@ -167,24 +303,10 @@ def fetch_ios_top_free(category: str, top_n: int, country: str):
             raise RuntimeError("Failed to parse App Store response as JSON.") from exc
 
     if not results:
-        term = category.strip() or "apps"
-        search_url = (
-            "https://itunes.apple.com/search?"
-            f"term={requests.utils.quote(term)}&media=software&entity=software"
-            f"&country={country}&limit=50"
+        raise RuntimeError(
+            f"No App Store chart data for country '{country}' and category '{slug}'. "
+            "Try another category or country."
         )
-        try:
-            response = requests.get(search_url, timeout=15, headers=REQUEST_HEADERS)
-            response.raise_for_status()
-            payload = response.json()
-            results = payload.get("results", [])
-        except requests.RequestException as exc:
-            raise RuntimeError(
-                "Network error while fetching App Store data: "
-                f"{exc} (url={search_url})"
-            ) from exc
-        except ValueError as exc:
-            raise RuntimeError("Failed to parse App Store response as JSON.") from exc
 
     apps = []
     for item in results[:top_n]:
@@ -210,7 +332,13 @@ def fetch_ios_top_free(category: str, top_n: int, country: str):
     return apps
 
 
-def fetch_gp_top_free(category: str, top_n: int, country: str, include_description: bool):
+def fetch_gp_top_free(
+    category: str,
+    top_n: int,
+    country: str,
+    lang_code: str,
+    include_description: bool,
+):
     cat = normalize_gp_category(category)
     try:
         if _GP_MODE == "leaderboard":
@@ -224,7 +352,7 @@ def fetch_gp_top_free(category: str, top_n: int, country: str, include_descripti
             )
         else:
             query = cat if cat and cat != "ALL" else "top free"
-            results = gp_search(query, n_hits=top_n, country=country)
+            results = gp_search(query, n_hits=top_n, lang=lang_code, country=country)
     except Exception as exc:
         raise RuntimeError(f"Failed to fetch Google Play data: {exc}") from exc
 
@@ -238,7 +366,7 @@ def fetch_gp_top_free(category: str, top_n: int, country: str, include_descripti
             app_id = item.get("appId")
             if app_id:
                 try:
-                    details = gp_app(app_id, country=country)
+                    details = gp_app(app_id, lang=lang_code, country=country)
                     description = (
                         details.get("description")
                         or details.get("descriptionHTML")
@@ -292,10 +420,57 @@ def save_history(rows: list[dict], platform: str):
 
 def rows_to_csv(rows: list[dict]) -> str:
     output = io.StringIO()
-    writer = csv.DictWriter(output, fieldnames=["keyword", "count"])
+    if not rows:
+        return ""
+    writer = csv.DictWriter(output, fieldnames=list(rows[0].keys()))
     writer.writeheader()
     writer.writerows(rows)
     return output.getvalue()
+
+
+@st.cache_data(show_spinner=False)
+def translate_keyword_to_en(keyword: str, source_lang: str) -> str:
+    url = "https://api.mymemory.translated.net/get"
+    normalized_source = source_lang or "en"
+    params = {"q": keyword, "langpair": f"{normalized_source}|en"}
+    try:
+        response = requests.get(url, params=params, timeout=8, headers=REQUEST_HEADERS)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("responseStatus") != 200:
+            # Retry with base language if locale is regional (e.g., pt-BR -> pt).
+            if "-" in normalized_source:
+                base_lang = normalized_source.split("-", 1)[0]
+                retry_params = {"q": keyword, "langpair": f"{base_lang}|en"}
+                retry_response = requests.get(
+                    url, params=retry_params, timeout=8, headers=REQUEST_HEADERS
+                )
+                retry_response.raise_for_status()
+                retry_payload = retry_response.json()
+                if retry_payload.get("responseStatus") != 200:
+                    return keyword
+                payload = retry_payload
+            else:
+                return keyword
+        translated = (
+            payload.get("responseData", {}).get("translatedText", "").strip()
+        )
+        return translated or keyword
+    except Exception:
+        return keyword
+
+
+def add_english_translation(rows: list[dict], source_lang: str) -> list[dict]:
+    translated_rows = []
+    for row in rows:
+        translated_rows.append(
+            {
+                "keyword": row["keyword"],
+                "keyword_en": translate_keyword_to_en(row["keyword"], source_lang),
+                "count": row["count"],
+            }
+        )
+    return translated_rows
 
 
 def load_history() -> pd.DataFrame:
@@ -331,24 +506,68 @@ def parse_competitor_ids(text: str, uploaded_csv) -> list[str]:
     return unique_ids
 
 
-def fetch_competitors(platform: str, ids: list[str], country: str):
+def sanitize_competitor_ids(ids: list[str], platform: str) -> tuple[list[str], int]:
+    cleaned: list[str] = []
+    skipped = 0
+    seen = set()
+    if platform == "App Store":
+        for raw in ids:
+            candidate = raw.strip()
+            if candidate.isdigit() and len(candidate) >= 8:
+                if candidate not in seen:
+                    seen.add(candidate)
+                    cleaned.append(candidate)
+                continue
+            # Try to recover an App Store ID from noisy text (e.g. pasted terminal logs).
+            match = re.search(r"\b\d{8,}\b", candidate)
+            if match:
+                app_id = match.group(0)
+                if app_id not in seen:
+                    seen.add(app_id)
+                    cleaned.append(app_id)
+            else:
+                skipped += 1
+    else:
+        for raw in ids:
+            candidate = raw.strip()
+            if re.match(r"^[a-zA-Z0-9_]+(\.[a-zA-Z0-9_]+)+$", candidate):
+                if candidate not in seen:
+                    seen.add(candidate)
+                    cleaned.append(candidate)
+            else:
+                skipped += 1
+    return cleaned, skipped
+
+
+def get_competitor_data(app_id: str, country_code: str):
+    url = f"https://itunes.apple.com/lookup?id={app_id}&country={country_code}"
+    try:
+        response = requests.get(url, timeout=15, headers=REQUEST_HEADERS)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("resultCount", 0) > 0:
+            return payload["results"][0]
+        return None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def fetch_competitors(platform: str, ids: list[str], country_code: str, lang_code: str):
     rows = []
     errors = []
+    ids, skipped = sanitize_competitor_ids(ids, platform)
+    if skipped:
+        errors.append(f"Skipped {skipped} invalid ID rows.")
+
     if platform == "App Store":
         for app_id in ids:
-            if not app_id.isdigit():
-                errors.append(f"Invalid App Store ID: {app_id}")
+            item = get_competitor_data(app_id, country_code)
+            if not item:
+                errors.append(
+                    f"Error: ID {app_id} not found in {country_code.upper()} store."
+                )
                 continue
-            url = f"https://itunes.apple.com/lookup?id={app_id}&country={country}"
             try:
-                response = requests.get(url, timeout=15, headers=REQUEST_HEADERS)
-                response.raise_for_status()
-                payload = response.json()
-                results = payload.get("results", [])
-                if not results:
-                    errors.append(f"No App Store result for ID {app_id}.")
-                    continue
-                item = results[0]
                 rows.append(
                     {
                         "Icon": item.get("artworkUrl100", ""),
@@ -361,14 +580,12 @@ def fetch_competitors(platform: str, ids: list[str], country: str):
                         "id": app_id,
                     }
                 )
-            except requests.RequestException:
+            except Exception:
                 errors.append(f"Network error for App Store ID {app_id}.")
-            except ValueError:
-                errors.append(f"Invalid JSON for App Store ID {app_id}.")
     else:
         for package_id in ids:
             try:
-                item = gp_app(package_id, country=country)
+                item = gp_app(package_id, lang=lang_code, country=country_code)
                 rows.append(
                     {
                         "Icon": item.get("icon", ""),
@@ -394,114 +611,215 @@ def main():
         initial_sidebar_state="expanded",
     )
     custom_css = r'''<style>
-    /* 1. GLOBAL LIGHT THEME & RESET */
-    .stApp {
-        background-color: #ffffff !important;
-        color: #2d3436 !important;
+    :root {
+        --text-color-soft: #2f3440;
+        --glass-bg: rgba(255, 255, 255, 0.52);
+        --glass-border: rgba(255, 255, 255, 0.86);
+        --glass-shadow: 0 10px 28px rgba(77, 88, 122, 0.14);
+        --panel-bg: rgba(239, 245, 255, 0.92);
+        --panel-border: #64748b;
+        --button-secondary-bg: #e7edf6;
+        --button-secondary-hover: #f1eaff;
+        --button-secondary-text: #2f3440;
+        --button-primary-bg: linear-gradient(120deg, #c9e7ff 0%, #ddd3ff 100%);
+        --button-primary-hover: linear-gradient(120deg, #b6ddff 0%, #ccc0ff 100%);
+        --button-primary-text: #5a6373;
+        --tab-border: rgba(100, 116, 139, 0.25);
+        --tab-hover: #f1eaff;
+        --app-bg: linear-gradient(140deg, #edf6ff 0%, #f4efff 100%);
     }
 
-    /* 2. SIDEBAR & INPUTS - FORCE LIGHT */
-    /* Target all input widgets in the sidebar and main area */
-    .stSelectbox > div > div,
-    .stMultiSelect > div > div,
+    .stApp,
+    [data-testid="stAppViewContainer"],
+    [data-testid="stMain"],
+    [data-testid="stMainBlockContainer"] {
+        background: var(--app-bg) !important;
+        color: var(--text-color-soft) !important;
+    }
+
+    .stApp * {
+        color: var(--text-color-soft);
+    }
+
+    header[data-testid="stHeader"],
+    [data-testid="stToolbar"],
+    #MainMenu,
+    footer {
+        background: transparent !important;
+        box-shadow: none !important;
+        border: 0 !important;
+    }
+
+    [data-testid="stSidebar"],
+    [data-testid="stSidebar"] > div,
+    [data-testid="stSidebarContent"] {
+        background: transparent !important;
+        border: 0 !important;
+    }
+
+    [data-testid="stSidebar"] > div > div {
+        background: var(--glass-bg) !important;
+        backdrop-filter: blur(18px) saturate(140%) !important;
+        -webkit-backdrop-filter: blur(18px) saturate(140%) !important;
+        border: 1px solid var(--glass-border) !important;
+        box-shadow: var(--glass-shadow) !important;
+        border-radius: 14px !important;
+    }
+
     .stTextInput > div > div,
     .stNumberInput > div > div,
-    .stTextArea > div > div {
-        background-color: #f0f2f6 !important; /* Light gray background */
-        color: #2d3436 !important; /* Dark text */
-        border: 1px solid #e0e0e0 !important;
-        border-radius: 8px !important;
+    .stTextArea > div > div,
+    .stFileUploader > div > div,
+    .stSelectbox div[data-baseweb="select"] > div,
+    .stMultiSelect div[data-baseweb="select"] > div {
+        background: var(--panel-bg) !important;
+        border: 2px solid var(--panel-border) !important;
+        border-radius: 10px !important;
     }
-    
-    /* Fix the text color inside the inputs */
+
+    .stTextInput > div > div,
+    .stNumberInput > div > div,
+    .stTextArea > div > div,
+    .stFileUploader > div > div {
+        padding: 0.4rem 0.6rem !important;
+    }
+
+    .stSelectbox div[data-baseweb="select"] > div,
+    .stMultiSelect div[data-baseweb="select"] > div {
+        min-height: 48px !important;
+        padding: 0 10px !important;
+        display: flex !important;
+        align-items: center !important;
+    }
+
     .stSelectbox div[data-baseweb="select"] span,
     .stMultiSelect div[data-baseweb="select"] span,
-    input.st-ae, textarea.st-ae {
-        color: #2d3436 !important;
-        -webkit-text-fill-color: #2d3436 !important;
+    input,
+    textarea {
+        color: var(--text-color-soft) !important;
+        -webkit-text-fill-color: var(--text-color-soft) !important;
+        line-height: 1.25 !important;
     }
 
-    /* 3. DROPDOWN MENUS - NO MORE DARK POPOVERS */
-    /* Target the dropdown list that appears when clicking a selectbox */
-    ul[data-baseweb="menu"] {
-        background-color: #ffffff !important;
-        border: 1px solid #e0e0e0 !important;
-    }
-    /* Target options inside the dropdown */
-    li[data-baseweb="menu-item"] {
-        background-color: #ffffff !important;
-        color: #2d3436 !important;
-    }
-    /* Hover state for options */
-    li[data-baseweb="menu-item"]:hover,
-    li[data-baseweb="menu-item"]:focus {
-        background-color: #f0f2f6 !important;
+    .stSelectbox div[data-baseweb="select"] span,
+    .stMultiSelect div[data-baseweb="select"] span {
+        white-space: nowrap !important;
+        overflow: hidden !important;
+        text-overflow: ellipsis !important;
     }
 
-    /* 4. BUTTONS - CLEAN & NO OVERLAPS */
+    ul[data-baseweb="menu"],
+    [role="listbox"] {
+        background: var(--panel-bg) !important;
+        border: 2px solid var(--panel-border) !important;
+        border-radius: 10px !important;
+    }
+
+    li[data-baseweb="menu-item"],
+    [role="option"] {
+        background: var(--panel-bg) !important;
+        color: var(--text-color-soft) !important;
+    }
+
     .stButton > button {
-        background-color: #f0f2f6 !important;
-        color: #2d3436 !important;
-        border: 1px solid #e0e0e0 !important;
-        border-radius: 8px !important;
-        padding: 0.5rem 1rem !important; /* Ensure space around text */
-        font-weight: 500 !important;
+        background: var(--button-secondary-bg) !important;
+        color: var(--button-secondary-text) !important;
+        border: 2px solid var(--panel-border) !important;
+        border-radius: 18px !important;
+        min-height: 42px !important;
+        padding: 0.6rem 1rem !important;
+        line-height: 1.2 !important;
+        font-weight: 700 !important;
+        white-space: normal !important;
+        overflow-wrap: anywhere !important;
+        display: inline-flex !important;
+        align-items: center !important;
+        justify-content: center !important;
         box-shadow: none !important;
-        white-space: nowrap !important; /* Prevent awkward text wrapping */
     }
-    .stButton > button:hover {
-        background-color: #e0e0e0 !important;
-        border-color: #d0d0d0 !important;
-    }
-    /* Primary button (like "Run Analysis") */
+
     .stButton > button[kind="primary"] {
-        background-color: #3b82f6 !important; /* Soft blue */
-        color: #ffffff !important;
-        border: none !important;
-    }
-     .stButton > button[kind="primary"]:hover {
-         background-color: #2563eb !important;
-     }
-
-    /* 5. CHARTS & PLOTS - MAKE THEM LIGHT */
-    /* Force plot background to be transparent so it takes the app's light background */
-    .js-plotly-plot .plotly, .js-plotly-plot .plot-container {
-        background-color: rgba(0,0,0,0) !important;
-    }
-    /* Fix axis labels and title colors to be dark */
-    .xtick text, .ytick text, .gtitle, .annotation-text {
-        fill: #2d3436 !important;
-        color: #2d3436 !important;
+        background: var(--button-primary-bg) !important;
+        color: var(--button-primary-text) !important;
+        border-color: #93b1d6 !important;
     }
 
-    /* 6. TABS - CLEAN STYLING */
+    .stButton > button:hover {
+        background: var(--button-secondary-hover) !important;
+    }
+
+    .stButton > button[kind="primary"]:hover {
+        background: var(--button-primary-hover) !important;
+        border-color: #7f9dc4 !important;
+    }
+
+    .stRadio input[type="radio"] {
+        accent-color: #7aa7d9 !important;
+    }
+
+    .stSlider [data-baseweb="slider"] [role="slider"] {
+        background: #87add6 !important;
+        border: 2px solid #6f95bf !important;
+    }
+
+    .stSlider [data-baseweb="slider"] > div > div {
+        background: #9bbbdc !important;
+    }
+
     .stTabs [data-baseweb="tab-list"] {
-        border-bottom: 2px solid #f0f2f6 !important;
-    }
-    .stTabs [data-baseweb="tab"] {
-        background-color: transparent !important;
-        color: #9e9e9e !important;
-        border: none !important;
-    }
-    .stTabs [aria-selected="true"] {
-        color: #3b82f6 !important; /* Soft blue for active tab */
-        border-bottom: 2px solid #3b82f6 !important;
+        border: 0 !important;
+        border-bottom: 0 !important;
+        background: transparent !important;
+        border-radius: 0 !important;
+        padding: 0 !important;
+        gap: 8px !important;
+        box-shadow: none !important;
     }
 
-    /* 7. FOOTER - CLEAN & CENTERED */
-    footer {
-        visibility: hidden;
+    .stTabs [data-baseweb="tab"] {
+        color: var(--text-color-soft) !important;
+        font-weight: 600 !important;
+        border-radius: 999px !important;
+        padding: 0.45rem 0.9rem !important;
+        background: rgba(255, 255, 255, 0.68) !important;
+        border: 2px solid var(--tab-border) !important;
     }
+
+    .stTabs [data-baseweb="tab"]:hover {
+        background: var(--tab-hover) !important;
+        border-color: rgba(147, 175, 214, 0.6) !important;
+    }
+
+    .stTabs [aria-selected="true"] {
+        color: var(--text-color-soft) !important;
+        font-weight: 800 !important;
+        border-bottom: 0 !important;
+        box-shadow: none !important;
+        background: rgba(255, 255, 255, 0.9) !important;
+        border-color: rgba(122, 167, 217, 0.55) !important;
+    }
+
+    .stTabs [data-baseweb="tab"]::after,
+    .stTabs [data-baseweb="tab-highlight"] {
+        display: none !important;
+    }
+
+    .stAlert {
+        border: 2px solid var(--panel-border) !important;
+        border-radius: 10px !important;
+        background: var(--glass-bg) !important;
+        backdrop-filter: blur(14px) !important;
+    }
+
     .footer-text {
         width: 100%;
         text-align: center;
-        color: #9e9e9e;
-        padding: 20px;
-        font-size: 0.8rem;
-        border-top: 1px solid #f0f2f6;
-        margin-top: 30px;
+        color: var(--text-color-soft) !important;
+        font-weight: 700 !important;
+        padding: 20px 0;
+        margin-top: 24px;
     }
-</style>'''
+    </style>'''
 
     st.markdown(custom_css, unsafe_allow_html=True)
 
@@ -518,6 +836,7 @@ def main():
             index=list(COUNTRIES.keys()).index("Russia (ru)"),
         )
         country_code = COUNTRIES[country_label]
+        lang_code = COUNTRY_TO_LANG.get(country_code, "en")
 
         mode = st.radio("Mode", ["Top Charts", "Competitors"], horizontal=True)
 
@@ -604,18 +923,23 @@ def main():
                             st.warning("Please provide at least one competitor ID.")
                             return
                         rows, errors = fetch_competitors(
-                            platform, competitor_ids, country_code
+                            platform, competitor_ids, country_code, lang_code
                         )
                         if errors:
-                            st.warning("Some IDs could not be fetched:")
-                            st.write(errors)
+                            for error_msg in errors:
+                                st.error(error_msg)
                         apps = rows
                     else:
                         if platform == "App Store":
                             apps = fetch_ios_top_free(category, top_n, country_code)
                         else:
+                            if _GP_MODE == "search":
+                                st.warning(
+                                    "Google Play is using search fallback. "
+                                    "Country-specific top charts may be less precise with this library version."
+                                )
                             apps = fetch_gp_top_free(
-                                category, top_n, country_code, include_description
+                                category, top_n, country_code, lang_code, include_description
                             )
                 except RuntimeError as exc:
                     st.error(str(exc))
@@ -627,6 +951,8 @@ def main():
 
                 keyword_counts = extract_keywords(apps)
                 top_keywords = counter_to_rows(keyword_counts, limit=20)
+                if not lang_code.startswith("en"):
+                    top_keywords = add_english_translation(top_keywords, lang_code)
 
                 try:
                     save_history(top_keywords, platform)
@@ -634,25 +960,36 @@ def main():
                     st.warning(f"Unable to save history file: {exc}")
 
             st.caption(f"Analysis timestamp (UTC): {analysis_timestamp.isoformat()}")
-            col1, col2 = st.columns([1, 2])
 
-            with col1:
-                st.subheader("Top Keywords")
-                st.table(top_keywords)
-                csv_data = rows_to_csv(top_keywords)
-                st.download_button(
-                    "Download Keywords CSV",
-                    data=csv_data,
-                    file_name="aso_keywords.csv",
-                    mime="text/csv",
+            st.subheader("Top Keywords")
+            keyword_df = pd.DataFrame(top_keywords)
+            keyword_columns = {
+                "keyword": st.column_config.TextColumn("keyword", width="small"),
+                "count": st.column_config.NumberColumn("count", width="small"),
+            }
+            if "keyword_en" in keyword_df.columns:
+                keyword_columns["keyword_en"] = st.column_config.TextColumn(
+                    "keyword_en", width="large"
                 )
+            st.dataframe(
+                keyword_df,
+                use_container_width=True,
+                hide_index=True,
+                column_config=keyword_columns,
+            )
+            csv_data = rows_to_csv(top_keywords)
+            st.download_button(
+                "Download Keywords CSV",
+                data=csv_data,
+                file_name="aso_keywords.csv",
+                mime="text/csv",
+            )
 
-            with col2:
-                st.subheader("Analyzed Apps")
-                st.dataframe(
-                    [{"Title": app["title"], "Developer": app["developer"]} for app in apps],
-                    use_container_width=True,
-                )
+            st.subheader("Analyzed Apps")
+            apps_df = pd.DataFrame(
+                [{"Title": app["title"], "Developer": app["developer"]} for app in apps]
+            )
+            st.dataframe(apps_df, use_container_width=True, hide_index=True)
 
     with tab_history:
         st.subheader("Keyword Trends")
@@ -686,10 +1023,7 @@ def main():
                     .set_index("date")
                 )
                 st.line_chart(trend)
-                st.dataframe(
-                    filtered.sort_values("timestamp", ascending=False),
-                    use_container_width=True,
-                )
+                st.table(filtered.sort_values("timestamp", ascending=False))
 
     st.markdown(
         '<div class="footer-text">Developed by Miliausha Musina 2023</div>',
